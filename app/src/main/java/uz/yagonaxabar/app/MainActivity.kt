@@ -18,6 +18,7 @@ import android.service.notification.StatusBarNotification
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -25,6 +26,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -37,18 +39,23 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ViewModule
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -211,9 +218,42 @@ class UnifiedNotificationListener : NotificationListenerService() {
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
+private fun configureWebView(webView: WebView, desktopMode: Boolean, url: String) {
+    CookieManager.getInstance().setAcceptCookie(true)
+    CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+    webView.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        javaScriptCanOpenWindowsAutomatically = true
+        cacheMode = WebSettings.LOAD_DEFAULT
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        userAgentString = if (desktopMode) {
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        } else {
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        }
+    }
+    webView.webViewClient = object : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+            val target = request?.url?.toString() ?: return false
+            return !(target.startsWith("http://") || target.startsWith("https://"))
+        }
+
+        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+            super.onPageFinished(view, loadedUrl)
+            CookieManager.getInstance().flush()
+        }
+    }
+    webView.webChromeClient = WebChromeClient()
+    webView.loadUrl(url)
+}
+
 class AccountBrowserActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -221,7 +261,7 @@ class AccountBrowserActivity : ComponentActivity() {
             .replace(Regex("[^A-Za-z0-9_]"), "_")
         val title = intent.getStringExtra("title") ?: "Akkaunt"
         val platform = intent.getStringExtra("platform") ?: ""
-        val url = intent.getStringExtra("url") ?: "https://www.instagram.com/"
+        val url = intent.getStringExtra("url") ?: "https://www.instagram.com/accounts/login/"
         val desktopMode = intent.getBooleanExtra("desktopMode", false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -277,28 +317,7 @@ class AccountBrowserActivity : ComponentActivity() {
                                         ViewGroup.LayoutParams.MATCH_PARENT,
                                         ViewGroup.LayoutParams.MATCH_PARENT
                                     )
-                                    CookieManager.getInstance().setAcceptCookie(true)
-                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                    settings.apply {
-                                        javaScriptEnabled = true
-                                        domStorageEnabled = true
-                                        databaseEnabled = true
-                                        cacheMode = WebSettings.LOAD_DEFAULT
-                                        useWideViewPort = true
-                                        loadWithOverviewMode = true
-                                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                                        if (desktopMode) {
-                                            userAgentString = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-                                        }
-                                    }
-                                    webViewClient = object : WebViewClient() {
-                                        override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                                            super.onPageFinished(view, loadedUrl)
-                                            CookieManager.getInstance().flush()
-                                        }
-                                    }
-                                    webChromeClient = WebChromeClient()
-                                    loadUrl(url)
+                                    configureWebView(this, desktopMode, url)
                                     webView = this
                                 }
                             }
@@ -359,6 +378,11 @@ class MainActivity : ComponentActivity() {
             setContentView(android.widget.ScrollView(this).apply { addView(tv) })
         }
     }
+
+    override fun onPause() {
+        CookieManager.getInstance().flush()
+        super.onPause()
+    }
 }
 
 @Composable
@@ -371,7 +395,7 @@ fun YagonaXabarApp() {
 
     Scaffold(
         floatingActionButton = {
-            if (selectedTab == 0) {
+            if (selectedTab == 1) {
                 FloatingActionButton(onClick = { showAddDialog = true }) {
                     Icon(Icons.Default.Add, contentDescription = "Yangi akkaunt")
                 }
@@ -382,12 +406,18 @@ fun YagonaXabarApp() {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.GridView, contentDescription = null) },
-                    label = { Text("Akkauntlar (${profiles.size})") }
+                    icon = { Icon(Icons.Default.ViewModule, contentDescription = null) },
+                    label = { Text("Jonli") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.GridView, contentDescription = null) },
+                    label = { Text("Akkauntlar (${profiles.size})") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Default.Inbox, contentDescription = null) },
                     label = { Text("Xabarlar") }
                 )
@@ -396,7 +426,8 @@ fun YagonaXabarApp() {
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding)) {
             when (selectedTab) {
-                0 -> AccountsGridScreen(
+                0 -> LiveGridScreen()
+                1 -> AccountsGridScreen(
                     profiles = profiles,
                     onOpenProfile = { profile -> launchProfile(context, profile) },
                     onEditProfile = { profile -> editingProfile = profile },
@@ -405,7 +436,7 @@ fun YagonaXabarApp() {
                         saveProfiles(context, profiles)
                     }
                 )
-                1 -> UnifiedInboxScreen()
+                2 -> UnifiedInboxScreen()
             }
         }
     }
@@ -416,7 +447,7 @@ fun YagonaXabarApp() {
                 id = UUID.randomUUID().toString().replace("-", "").take(12),
                 title = "Akkaunt #${profiles.size + 1}",
                 platform = "Instagram",
-                url = "https://www.instagram.com/",
+                url = "https://www.instagram.com/accounts/login/",
                 desktopMode = false
             ),
             isNew = true,
@@ -444,6 +475,105 @@ fun YagonaXabarApp() {
 }
 
 @Composable
+private fun LiveGridScreen() {
+    var livePanels by remember {
+        mutableStateOf(
+            listOf(
+                AccountProfile("live_ig", "Instagram", "Instagram", "https://www.instagram.com/accounts/login/", false),
+                AccountProfile("live_tg", "Telegram", "Telegram", "https://web.telegram.org/k/", false),
+                AccountProfile("live_wa", "WhatsApp", "WhatsApp", "https://web.whatsapp.com/", true),
+                AccountProfile("live_tt", "TikTok", "TikTok", "https://www.tiktok.com/", false)
+            )
+        )
+    }
+    var expandedId by remember { mutableStateOf<String?>(null) }
+    val expanded = livePanels.find { it.id == expandedId }
+
+    Column(modifier = Modifier.fillMaxSize().background(Color(0xFF0F1115))) {
+        if (expanded != null) {
+            LiveWebCard(
+                profile = expanded,
+                isExpanded = true,
+                onToggleExpand = { expandedId = null },
+                modifier = Modifier.fillMaxSize().padding(6.dp)
+            )
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(livePanels, key = { it.id }) { panel ->
+                    LiveWebCard(
+                        profile = panel,
+                        isExpanded = false,
+                        onToggleExpand = { expandedId = panel.id },
+                        modifier = Modifier.fillMaxWidth().height(320.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveWebCard(
+    profile: AccountProfile,
+    isExpanded: Boolean,
+    onToggleExpand: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1A1D24))
+            .border(1.dp, Color(0xFF2D3342), RoundedCornerShape(12.dp))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF222631))
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(profile.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            Row {
+                IconButton(onClick = { webViewRef?.reload() }, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Yangilash", tint = Color.LightGray, modifier = Modifier.size(15.dp))
+                }
+                IconButton(onClick = onToggleExpand, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        if (isExpanded) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        contentDescription = "Kattalashtirish",
+                        tint = Color.LightGray,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    configureWebView(this, profile.desktopMode, profile.url)
+                    webViewRef = this
+                }
+            }
+        )
+    }
+}
+
+@Composable
 private fun AccountsGridScreen(
     profiles: List<AccountProfile>,
     onOpenProfile: (AccountProfile) -> Unit,
@@ -452,7 +582,7 @@ private fun AccountsGridScreen(
 ) {
     Column(modifier = Modifier.fillMaxSize().background(Color(0xFF0F1115)).padding(12.dp)) {
         Text("Cheksiz Akkauntlar (${profiles.size} ta)", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-        Text("Barcha akkauntlar va loginlar doimiy xotirada saqlanadi.", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
+        Text("Har bir akkaunt alohida papkada saqlanadi — bir-biriga aralashmaydi.", color = Color.Gray, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp, bottom = 10.dp))
 
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
@@ -503,7 +633,7 @@ private fun ProfileEditorDialog(initial: AccountProfile, isNew: Boolean, onDismi
     var url by remember { mutableStateOf(initial.url) }
     var desktopMode by remember { mutableStateOf(initial.desktopMode) }
     val presets = listOf(
-        Triple("Instagram", "https://www.instagram.com/", false),
+        Triple("Instagram", "https://www.instagram.com/accounts/login/", false),
         Triple("Telegram", "https://web.telegram.org/k/", false),
         Triple("WhatsApp", "https://web.whatsapp.com/", true),
         Triple("TikTok", "https://www.tiktok.com/", false)
@@ -642,7 +772,7 @@ private fun loadProfiles(context: Context): List<AccountProfile> {
     if (raw.isNullOrBlank()) {
         val defaults = (1..4).map { i ->
             val p = if (i <= 2) "Instagram" else "Telegram"
-            val u = if (i <= 2) "https://www.instagram.com/" else "https://web.telegram.org/k/"
+            val u = if (i <= 2) "https://www.instagram.com/accounts/login/" else "https://web.telegram.org/k/"
             AccountProfile("acc_$i", "$p #$i", p, u, false)
         }
         saveProfiles(context, defaults)
