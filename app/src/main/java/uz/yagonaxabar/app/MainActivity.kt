@@ -14,7 +14,6 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.MotionEvent
-import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -22,6 +21,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
@@ -32,7 +32,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -88,11 +90,11 @@ object AppStorage {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun defaultUrlFor(platform: String): String = when (platform) {
-        "Instagram" -> "https://www.instagram.com/direct/inbox/"
+        "Instagram" -> "https://www.instagram.com/"
         "Telegram" -> "https://web.telegram.org/k/"
         "WhatsApp" -> "https://web.whatsapp.com/"
         "TikTok" -> "https://m.tiktok.com/"
-        else -> "https://www.instagram.com/accounts/login/"
+        else -> "https://www.instagram.com/"
     }
 
     fun accountUrlFor(platform: String): String = when (platform) {
@@ -102,6 +104,13 @@ object AppStorage {
         "TikTok" -> "https://m.tiktok.com/"
         else -> "https://www.instagram.com/accounts/login/"
     }
+
+    fun defaultPanels(): List<LivePanel> = listOf(
+        LivePanel(1, "Instagram", "https://www.instagram.com/", false),
+        LivePanel(2, "Telegram", "https://web.telegram.org/k/", false),
+        LivePanel(3, "WhatsApp", "https://web.whatsapp.com/", true),
+        LivePanel(4, "TikTok", "https://m.tiktok.com/", false)
+    )
 
     fun loadAccounts(context: Context): List<AccountProfile> {
         val raw = prefs(context).getString(KEY_ACCOUNTS, null)
@@ -147,12 +156,7 @@ object AppStorage {
     fun loadPanels(context: Context): List<LivePanel> {
         val raw = prefs(context).getString(KEY_PANELS, null)
         if (raw.isNullOrBlank()) {
-            val defaults = listOf(
-                LivePanel(1, "Instagram", "https://www.instagram.com/direct/inbox/", false),
-                LivePanel(2, "Telegram", "https://web.telegram.org/k/", false),
-                LivePanel(3, "WhatsApp", "https://web.whatsapp.com/", true),
-                LivePanel(4, "TikTok", "https://m.tiktok.com/", false)
-            )
+            val defaults = defaultPanels()
             savePanels(context, defaults)
             return defaults
         }
@@ -183,6 +187,15 @@ object AppStorage {
             })
         }
         prefs(context).edit().putString(KEY_PANELS, arr.toString()).apply()
+    }
+
+    fun updatePanelLastUrl(context: Context, panelId: Int, lastUrl: String) {
+        if (!lastUrl.startsWith("http")) return
+        val current = loadPanels(context)
+        val updated = current.map {
+            if (it.id == panelId && it.url != lastUrl) it.copy(url = lastUrl) else it
+        }
+        savePanels(context, updated)
     }
 
     fun loadMessages(context: Context): List<InboxMessage> {
@@ -226,11 +239,72 @@ object AppStorage {
     }
 }
 
+class ScaledWebContainer(context: Context) : FrameLayout(context) {
+    var scaleFactor: Float = 0.5f
+        set(value) {
+            if (field != value) {
+                field = value
+                requestLayout()
+            }
+        }
+
+    init {
+        clipChildren = true
+        clipToPadding = true
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, h)
+        val childW = (w / scaleFactor).toInt().coerceAtLeast(1)
+        val childH = (h / scaleFactor).toInt().coerceAtLeast(1)
+        val cwSpec = MeasureSpec.makeMeasureSpec(childW, MeasureSpec.EXACTLY)
+        val chSpec = MeasureSpec.makeMeasureSpec(childH, MeasureSpec.EXACTLY)
+        for (i in 0 until childCount) {
+            getChildAt(i).measure(cwSpec, chSpec)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val w = right - left
+        val h = bottom - top
+        val childW = (w / scaleFactor).toInt().coerceAtLeast(1)
+        val childH = (h / scaleFactor).toInt().coerceAtLeast(1)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            child.pivotX = 0f
+            child.pivotY = 0f
+            child.scaleX = scaleFactor
+            child.scaleY = scaleFactor
+            child.layout(0, 0, childW, childH)
+        }
+    }
+}
+
+fun attachWebView(container: ScaledWebContainer, webView: WebView, scale: Float) {
+    container.scaleFactor = scale
+    val oldParent = webView.parent as? ViewGroup
+    if (oldParent !== container) {
+        oldParent?.removeView(webView)
+        container.removeAllViews()
+        container.addView(
+            webView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    } else {
+        container.requestLayout()
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 fun configureWebView(
     webView: WebView,
     useDesktopUa: Boolean = false,
-    compactScale: Int = 0
+    onUrlFinished: ((String) -> Unit)? = null
 ) {
     val mobileUa =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -239,17 +313,16 @@ fun configureWebView(
 
     webView.isFocusable = true
     webView.isFocusableInTouchMode = true
-    webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-
-    if (compactScale > 0) {
-        webView.setInitialScale(compactScale)
-    } else {
-        webView.setInitialScale(0)
-    }
 
     webView.setOnTouchListener { v, event ->
-        v.parent?.requestDisallowInterceptTouchEvent(true)
-        if (event.action == MotionEvent.ACTION_DOWN) {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
+            var p = v.parent
+            while (p != null) {
+                p.requestDisallowInterceptTouchEvent(true)
+                p = p.parent
+            }
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             v.requestFocusFromTouch()
         }
         false
@@ -263,11 +336,12 @@ fun configureWebView(
         setSupportMultipleWindows(false)
         useWideViewPort = true
         loadWithOverviewMode = true
-        builtInZoomControls = true
+        builtInZoomControls = false
         displayZoomControls = false
         mediaPlaybackRequiresUserGesture = false
         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         cacheMode = WebSettings.LOAD_DEFAULT
+        setNeedInitialFocus(false)
         userAgentString = if (useDesktopUa) desktopUa else mobileUa
     }
 
@@ -287,6 +361,9 @@ fun configureWebView(
 
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
+            if (url != null) {
+                onUrlFinished?.invoke(url)
+            }
             CookieManager.getInstance().flush()
         }
     }
@@ -336,6 +413,7 @@ fun MainScreen() {
     var selectedTab by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     var accounts by remember { mutableStateOf(AppStorage.loadAccounts(context)) }
+    val webViewPool = remember { mutableStateMapOf<Int, WebView>() }
 
     Scaffold(
         containerColor = Color(0xFF0F1117),
@@ -368,7 +446,7 @@ fun MainScreen() {
                 .padding(innerPadding)
         ) {
             when (selectedTab) {
-                0 -> LiveGridScreen()
+                0 -> LiveGridScreen(webViewPool = webViewPool)
                 1 -> AccountsScreen(
                     accounts = accounts,
                     onAccountsChanged = { updated ->
@@ -382,14 +460,35 @@ fun MainScreen() {
     }
 }
 
+fun getOrCreatePanelWebView(
+    context: Context,
+    panel: LivePanel,
+    webViewPool: MutableMap<Int, WebView>
+): WebView {
+    val existing = webViewPool[panel.id]
+    if (existing != null) return existing
+
+    val wv = WebView(context).apply {
+        configureWebView(
+            webView = this,
+            useDesktopUa = panel.useDesktopUa,
+            onUrlFinished = { url ->
+                AppStorage.updatePanelLastUrl(context, panel.id, url)
+            }
+        )
+        loadUrl(panel.url)
+    }
+    webViewPool[panel.id] = wv
+    return wv
+}
+
 @Composable
-fun LiveGridScreen() {
+fun LiveGridScreen(webViewPool: MutableMap<Int, WebView>) {
     val context = LocalContext.current
     var panels by remember { mutableStateOf(AppStorage.loadPanels(context)) }
     var fullscreenPanel by remember { mutableStateOf<LivePanel?>(null) }
     var editingPanel by remember { mutableStateOf<LivePanel?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
-    val webViews = remember { mutableStateMapOf<Int, WebView>() }
 
     if (fullscreenPanel != null) {
         val fp = fullscreenPanel!!
@@ -402,9 +501,21 @@ fun LiveGridScreen() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(fp.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = {
+                        val wv = webViewPool[fp.id]
+                        if (wv != null && wv.canGoBack()) {
+                            wv.goBack()
+                        } else {
+                            fullscreenPanel = null
+                        }
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Orqaga", tint = Color.White)
+                    }
+                    Text(fp.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
                 Row {
-                    IconButton(onClick = { webViews[fp.id]?.reload() }) {
+                    IconButton(onClick = { webViewPool[fp.id]?.reload() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Yangilash", tint = Color.White)
                     }
                     IconButton(onClick = { fullscreenPanel = null }) {
@@ -415,14 +526,14 @@ fun LiveGridScreen() {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        configureWebView(this, useDesktopUa = fp.useDesktopUa, compactScale = 0)
-                        loadUrl(fp.url)
+                    ScaledWebContainer(ctx).apply {
+                        val wv = getOrCreatePanelWebView(ctx, fp, webViewPool)
+                        attachWebView(this, wv, 1.0f)
                     }
+                },
+                update = { container ->
+                    val wv = getOrCreatePanelWebView(container.context, fp, webViewPool)
+                    attachWebView(container, wv, 1.0f)
                 }
             )
         }
@@ -434,23 +545,39 @@ fun LiveGridScreen() {
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF161922))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Jonli ekranlar (${panels.size} ta)",
+                text = "Jonli (${panels.size} ta)",
                 color = Color.White,
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 14.sp
             )
-            TextButton(
-                onClick = { showAddDialog = true },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Qo‘shish", fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (panels.size > 4) {
+                    TextButton(
+                        onClick = {
+                            val defaults = AppStorage.defaultPanels()
+                            webViewPool.values.forEach { it.destroy() }
+                            webViewPool.clear()
+                            panels = defaults
+                            AppStorage.savePanels(context, defaults)
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("4 taga qaytarish", fontSize = 12.sp, color = Color(0xFFE56B6F))
+                    }
+                }
+                TextButton(
+                    onClick = { showAddDialog = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Qo‘shish", fontSize = 13.sp)
+                }
             }
         }
 
@@ -478,39 +605,57 @@ fun LiveGridScreen() {
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         rowPanels.forEach { panel ->
-                            LivePanelCard(
-                                panel = panel,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                                onRegisterWebView = { wv -> webViews[panel.id] = wv },
-                                onReload = { webViews[panel.id]?.reload() },
-                                onExpand = { fullscreenPanel = panel },
-                                onEdit = { editingPanel = panel }
-                            )
+                            key(panel.id) {
+                                LivePanelCard(
+                                    panel = panel,
+                                    webViewPool = webViewPool,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    onReload = { webViewPool[panel.id]?.reload() },
+                                    onExpand = { fullscreenPanel = panel },
+                                    onEdit = { editingPanel = panel }
+                                )
+                            }
                         }
                     }
                 }
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                contentPadding = PaddingValues(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxSize()
+            val scrollState = rememberScrollState()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(panels, key = { it.id }) { panel ->
-                    LivePanelCard(
-                        panel = panel,
+                val rows = panels.chunked(2)
+                rows.forEach { rowPanels ->
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(310.dp),
-                        onRegisterWebView = { wv -> webViews[panel.id] = wv },
-                        onReload = { webViews[panel.id]?.reload() },
-                        onExpand = { fullscreenPanel = panel },
-                        onEdit = { editingPanel = panel }
-                    )
+                            .height(320.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowPanels.forEach { panel ->
+                            key(panel.id) {
+                                LivePanelCard(
+                                    panel = panel,
+                                    webViewPool = webViewPool,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight(),
+                                    onReload = { webViewPool[panel.id]?.reload() },
+                                    onExpand = { fullscreenPanel = panel },
+                                    onEdit = { editingPanel = panel }
+                                )
+                            }
+                        }
+                        if (rowPanels.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -669,7 +814,7 @@ fun LiveGridScreen() {
                             val updated = panels.filterNot { it.id == target.id }
                             panels = updated
                             AppStorage.savePanels(context, updated)
-                            webViews.remove(target.id)
+                            webViewPool.remove(target.id)?.destroy()
                             editingPanel = null
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFE56B6F))
@@ -689,8 +834,14 @@ fun LiveGridScreen() {
                     }
                     panels = updated
                     AppStorage.savePanels(context, updated)
-                    webViews[target.id]?.let { wv ->
-                        configureWebView(wv, useDesktopUa = desktopUa, compactScale = 55)
+                    webViewPool[target.id]?.let { wv ->
+                        configureWebView(
+                            webView = wv,
+                            useDesktopUa = desktopUa,
+                            onUrlFinished = { url ->
+                                AppStorage.updatePanelLastUrl(context, target.id, url)
+                            }
+                        )
                         wv.loadUrl(fixedUrl)
                     }
                     editingPanel = null
@@ -710,8 +861,8 @@ fun LiveGridScreen() {
 @Composable
 fun LivePanelCard(
     panel: LivePanel,
+    webViewPool: MutableMap<Int, WebView>,
     modifier: Modifier = Modifier,
-    onRegisterWebView: (WebView) -> Unit,
     onReload: () -> Unit,
     onExpand: () -> Unit,
     onEdit: () -> Unit
@@ -758,15 +909,14 @@ fun LivePanelCard(
                 .weight(1f)
                 .background(Color.White),
             factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    configureWebView(this, useDesktopUa = panel.useDesktopUa, compactScale = 55)
-                    loadUrl(panel.url)
-                    onRegisterWebView(this)
+                ScaledWebContainer(ctx).apply {
+                    val wv = getOrCreatePanelWebView(ctx, panel, webViewPool)
+                    attachWebView(this, wv, 0.5f)
                 }
+            },
+            update = { container ->
+                val wv = getOrCreatePanelWebView(container.context, panel, webViewPool)
+                attachWebView(container, wv, 0.5f)
             }
         )
     }
@@ -1022,9 +1172,8 @@ class AccountBrowserActivity : ComponentActivity() {
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                                 configureWebView(
-                                    this,
-                                    useDesktopUa = (platform == "WhatsApp"),
-                                    compactScale = 0
+                                    webView = this,
+                                    useDesktopUa = (platform == "WhatsApp")
                                 )
                                 loadUrl(url)
                                 webViewRef = this
