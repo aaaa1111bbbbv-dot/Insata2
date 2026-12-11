@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -50,6 +51,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.PrintWriter
@@ -239,6 +242,12 @@ object AppStorage {
     }
 }
 
+class BackgroundWebView(context: Context) : WebView(context) {
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(View.VISIBLE)
+    }
+}
+
 class ScaledWebContainer(context: Context) : FrameLayout(context) {
     var scaleFactor: Float = 0.5f
         set(value) {
@@ -304,7 +313,7 @@ fun attachWebView(container: ScaledWebContainer, webView: WebView, scale: Float)
 fun configureWebView(
     webView: WebView,
     useDesktopUa: Boolean = false,
-    onUrlFinished: ((String) -> Unit)? = null
+    onUrlChanged: ((String) -> Unit)? = null
 ) {
     val mobileUa =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -359,10 +368,17 @@ fun configureWebView(
             return true
         }
 
+        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+            super.doUpdateVisitedHistory(view, url, isReload)
+            if (url != null) {
+                onUrlChanged?.invoke(url)
+            }
+        }
+
         override fun onPageFinished(view: WebView?, url: String?) {
             super.onPageFinished(view, url)
             if (url != null) {
-                onUrlFinished?.invoke(url)
+                onUrlChanged?.invoke(url)
             }
             CookieManager.getInstance().flush()
         }
@@ -413,7 +429,25 @@ fun MainScreen() {
     var selectedTab by remember { mutableIntStateOf(0) }
     val context = LocalContext.current
     var accounts by remember { mutableStateOf(AppStorage.loadAccounts(context)) }
-    val webViewPool = remember { mutableStateMapOf<Int, WebView>() }
+    val webViewPool = remember { mutableStateMapOf<Int, BackgroundWebView>() }
+
+    val activity = context as? ComponentActivity
+    DisposableEffect(activity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                webViewPool.forEach { (id, wv) ->
+                    wv.url?.let { AppStorage.updatePanelLastUrl(context, id, it) }
+                }
+                CookieManager.getInstance().flush()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                webViewPool.values.forEach { it.resumeTimers() }
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose {
+            activity?.lifecycle?.removeObserver(observer)
+        }
+    }
 
     Scaffold(
         containerColor = Color(0xFF0F1117),
@@ -463,16 +497,16 @@ fun MainScreen() {
 fun getOrCreatePanelWebView(
     context: Context,
     panel: LivePanel,
-    webViewPool: MutableMap<Int, WebView>
-): WebView {
+    webViewPool: MutableMap<Int, BackgroundWebView>
+): BackgroundWebView {
     val existing = webViewPool[panel.id]
     if (existing != null) return existing
 
-    val wv = WebView(context).apply {
+    val wv = BackgroundWebView(context).apply {
         configureWebView(
             webView = this,
             useDesktopUa = panel.useDesktopUa,
-            onUrlFinished = { url ->
+            onUrlChanged = { url ->
                 AppStorage.updatePanelLastUrl(context, panel.id, url)
             }
         )
@@ -483,7 +517,7 @@ fun getOrCreatePanelWebView(
 }
 
 @Composable
-fun LiveGridScreen(webViewPool: MutableMap<Int, WebView>) {
+fun LiveGridScreen(webViewPool: MutableMap<Int, BackgroundWebView>) {
     val context = LocalContext.current
     var panels by remember { mutableStateOf(AppStorage.loadPanels(context)) }
     var fullscreenPanel by remember { mutableStateOf<LivePanel?>(null) }
@@ -838,7 +872,7 @@ fun LiveGridScreen(webViewPool: MutableMap<Int, WebView>) {
                         configureWebView(
                             webView = wv,
                             useDesktopUa = desktopUa,
-                            onUrlFinished = { url ->
+                            onUrlChanged = { url ->
                                 AppStorage.updatePanelLastUrl(context, target.id, url)
                             }
                         )
@@ -861,7 +895,7 @@ fun LiveGridScreen(webViewPool: MutableMap<Int, WebView>) {
 @Composable
 fun LivePanelCard(
     panel: LivePanel,
-    webViewPool: MutableMap<Int, WebView>,
+    webViewPool: MutableMap<Int, BackgroundWebView>,
     modifier: Modifier = Modifier,
     onReload: () -> Unit,
     onExpand: () -> Unit,
@@ -1108,7 +1142,7 @@ fun AccountsScreen(
 }
 
 class AccountBrowserActivity : ComponentActivity() {
-    private var webViewRef: WebView? = null
+    private var webViewRef: BackgroundWebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val profileId = intent.getStringExtra("profile_id") ?: "1"
@@ -1166,7 +1200,7 @@ class AccountBrowserActivity : ComponentActivity() {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
-                            WebView(ctx).apply {
+                            BackgroundWebView(ctx).apply {
                                 layoutParams = ViewGroup.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
